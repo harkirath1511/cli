@@ -15,7 +15,8 @@ import { cyan } from 'picocolors';
 import { proxyFlags } from '@cli/internal/flags/proxy.flags';
 import specs from '@asyncapi/specs';
 import { convertFlags } from '@cli/internal/flags/convert.flags';
-import { ConversionService } from '@services/convert.service';
+// Type-only import: the service is loaded on demand in `run()` (asyncapi/cli#2269).
+import type { ConversionService } from '@services/convert.service';
 import { applyProxyToPath } from '@utils/proxy';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
@@ -26,7 +27,7 @@ const TARGET_VERSION_FLAG = 'target-version';
 export default class Convert extends Command {
   static description =
     'Convert asyncapi documents older to newer versions or OpenAPI documents to AsyncAPI';
-  private conversionService = new ConversionService();
+  private conversionServiceInstance?: ConversionService;
   static flags = {
     ...convertFlags(latestVersion),
     ...proxyFlags(),
@@ -59,7 +60,8 @@ export default class Convert extends Command {
         perspective: flags['perspective'] as 'client' | 'server',
       };
 
-      const result = await this.conversionService.convertDocument(
+      const conversionService = await this.getConversionService();
+      const result = await conversionService.convertDocument(
         this.specFile,
         conversionOptions,
       );
@@ -76,7 +78,7 @@ export default class Convert extends Command {
       this.metricsMetadata.conversion_result = result;
 
       this.log(
-        this.conversionService.handleLogging(this.specFile, conversionOptions),
+        conversionService.handleLogging(this.specFile, conversionOptions),
       );
 
       const outputPath = flags.output
@@ -84,7 +86,7 @@ export default class Convert extends Command {
         : null;
       const overwritten = outputPath ? existsSync(outputPath) : false;
       if (flags['output']) {
-        await this.conversionService.handleOutput(
+        await conversionService.handleOutput(
           flags['output'],
           result.data.convertedDocument,
         );
@@ -115,6 +117,18 @@ export default class Convert extends Command {
     } catch (err) {
       throw this.handleError(err, filePath ?? 'unknown', targetVersion);
     }
+  }
+
+  /**
+   * Returns the conversion service, loading its module on first use so that
+   * merely loading this command (e.g. for `--help`) stays fast.
+   */
+  private async getConversionService(): Promise<ConversionService> {
+    if (!this.conversionServiceInstance) {
+      const { ConversionService: Service } = await import('@services/convert.service');
+      this.conversionServiceInstance = new Service();
+    }
+    return this.conversionServiceInstance;
   }
 
   // Helper function to handle errors

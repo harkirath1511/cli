@@ -1,12 +1,7 @@
 import Command from '@cli/internal/base';
-// eslint-disable-next-line
-// @ts-ignore
-import AsyncAPIGenerator from '@asyncapi/generator';
-
 import { load, Specification } from '@models/SpecificationFile';
 import { ValidationError } from '@errors/validation-error';
 import { GeneratorError } from '@errors/generator-error';
-import { Parser } from '@asyncapi/parser';
 import { isCancel } from '@clack/prompts';
 import { proxyFlags } from '@cli/internal/flags/proxy.flags';
 import { generateArgs } from '@cli/internal/args/generate.args';
@@ -14,7 +9,9 @@ import { watcherHandler, runWatchMode } from '@utils/generate/watcher';
 import { getMapBaseUrlToFolderResolver } from '@utils/generate/mapBaseUrl';
 import { promptForAsyncAPIPath, promptForOutputDir } from '@utils/generate/prompts';
 import { ParsedFlags } from '@models/generate/Flags';
-import { GeneratorService } from '@services/generator.service';
+// Type-only import: the generator service pulls in `@asyncapi/generator`
+// (over a second to require), so it is loaded on demand (asyncapi/cli#2269).
+import type { GeneratorService } from '@services/generator.service';
 import { applyProxyToPath } from '@utils/proxy';
 import { ApplicationError } from '@errors/application-error';
 import { CLI_ERROR_CODES, CliErrorCode } from '@errors/error-codes';
@@ -59,8 +56,19 @@ export abstract class BaseGeneratorCommand extends Command {
     ...generateArgs,
   };
 
-  parser = new Parser();
-  protected generatorService = new GeneratorService();
+  private generatorServiceInstance?: GeneratorService;
+
+  /**
+   * Returns the generator service, loading it (and `@asyncapi/generator`) on
+   * first use so that merely loading a generate command stays fast.
+   */
+  protected async getGeneratorService(): Promise<GeneratorService> {
+    if (!this.generatorServiceInstance) {
+      const { GeneratorService: Service } = await import('@services/generator.service');
+      this.generatorServiceInstance = new Service();
+    }
+    return this.generatorServiceInstance;
+  }
 
   protected async buildGeneratorOptions(flags: any, parsedFlags: ParsedFlags): Promise<GeneratorOptions> {
     return {
@@ -102,6 +110,10 @@ export abstract class BaseGeneratorCommand extends Command {
         ),
       }
       : this;
+    // Loaded lazily; the package has no type declarations.
+    // eslint-disable-next-line @typescript-eslint/ban-ts-comment
+    // @ts-ignore
+    const { default: AsyncAPIGenerator } = await import('@asyncapi/generator');
     await runWatchMode(outputCommand, asyncapi, template, output, AsyncAPIGenerator, watcher);
   }
 
@@ -123,7 +135,8 @@ export abstract class BaseGeneratorCommand extends Command {
   ): Promise<void> {
     const specification = await this.loadSpecificationSafely(asyncapi);
     
-    const result = await this.generatorService.generate(
+    const generatorService = await this.getGeneratorService();
+    const result = await generatorService.generate(
       specification,
       template,
       output,
@@ -263,7 +276,8 @@ export abstract class BaseGeneratorCommand extends Command {
     const specification = await this.loadSpecificationSafely(asyncapi);
     this.specFile = specification;
 
-    const result = await this.generatorService.generate(
+    const generatorService = await this.getGeneratorService();
+    const result = await generatorService.generate(
       specification,
       template,
       output,

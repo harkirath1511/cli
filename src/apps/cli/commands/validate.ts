@@ -14,12 +14,12 @@ import {
   ValidationOptions,
   ValidationResult,
 } from '@/interfaces';
-import {
-  ValidationService,
-  ValidationStatus,
-} from '@services/validation.service';
+// Type-only imports: the validation service pulls in `@asyncapi/parser`, schema
+// parsers and formatters, so it is loaded on demand in `run()` (asyncapi/cli#2269).
+import type { ValidationService } from '@services/validation.service';
+import { ValidationStatus } from '@models/ValidationStatus';
 import { applyProxyToPath } from '@utils/proxy';
-import { Diagnostic, DiagnosticSeverity } from '@asyncapi/parser/cjs';
+import type { Diagnostic, DiagnosticSeverity } from '@asyncapi/parser/cjs';
 import path from 'node:path';
 import { ApplicationError } from '@errors/application-error';
 import { CLI_ERROR_CODES, type CliErrorCode } from '@errors/error-codes';
@@ -27,7 +27,7 @@ import { existsSync } from 'node:fs';
 
 export default class Validate extends Command {
   static description = 'validate asyncapi file';
-  private validationService = new ValidationService();
+  private validationServiceInstance?: ValidationService;
 
   static flags = {
     ...validateFlags(),
@@ -68,7 +68,8 @@ export default class Validate extends Command {
       suppressAllWarnings: flags['suppressAllWarnings'],
     };
 
-    const result = await this.validationService.validateDocument(
+    const validationService = await this.getValidationService();
+    const result = await validationService.validateDocument(
       this.specFile,
       validateOptions,
     );
@@ -94,7 +95,11 @@ export default class Validate extends Command {
       ? await this.handleDiagnostics(result, flags)
       : null;
 
-    const diagnostics = (result.data?.diagnostics ?? []).map(formatDiagnostic);
+    // Already loaded by the validation service, so this import is cheap here.
+    const { DiagnosticSeverity: severityEnum } = await import('@asyncapi/parser/cjs');
+    const diagnostics = (result.data?.diagnostics ?? []).map((diagnostic) =>
+      formatDiagnostic(diagnostic, severityEnum),
+    );
     const summary = diagnostics.reduce(
       (counts, diagnostic) => {
         const keys = {
@@ -157,10 +162,23 @@ export default class Validate extends Command {
     return commandResult;
   }
 
+  /**
+   * Returns the validation service, loading its module on first use so that
+   * merely loading this command (e.g. for `--help`) stays fast.
+   */
+  private async getValidationService(): Promise<ValidationService> {
+    if (!this.validationServiceInstance) {
+      const { ValidationService: Service } = await import('@services/validation.service');
+      this.validationServiceInstance = new Service();
+    }
+    return this.validationServiceInstance;
+  }
+
   private async handleDiagnostics(
     result: ServiceResult<ValidationResult>,
     flags: any,
   ) {
+    const validationService = await this.getValidationService();
     const diagnosticsFormat = flags['diagnostics-format'] ?? 'stylish';
     const writeOutput = flags['save-output'];
     const hasIssues =
@@ -168,7 +186,7 @@ export default class Validate extends Command {
     const isFailSeverity = result.data?.status === ValidationStatus.INVALID;
     const sourceString = this.specFile?.toSourceString() || '';
 
-    const governanceMessage = this.validationService.generateGovernanceMessage(
+    const governanceMessage = validationService.generateGovernanceMessage(
       sourceString,
       hasIssues,
       isFailSeverity,
@@ -180,7 +198,7 @@ export default class Validate extends Command {
       this.log(governanceMessage);
     }
 
-    const diagnosticsOutput = this.validationService.formatDiagnosticsOutput(
+    const diagnosticsOutput = validationService.formatDiagnosticsOutput(
       result.data?.diagnostics || [],
       diagnosticsFormat,
       flags['fail-severity'] ?? 'error',
@@ -189,7 +207,7 @@ export default class Validate extends Command {
     if (writeOutput) {
       const overwritten = existsSync(path.resolve(writeOutput));
       const { success, error } =
-        await this.validationService.saveDiagnosticsToFile(
+        await validationService.saveDiagnosticsToFile(
           writeOutput,
           diagnosticsFormat,
           diagnosticsOutput,
@@ -217,12 +235,15 @@ export default class Validate extends Command {
   }
 }
 
-function formatDiagnostic(diagnostic: Diagnostic) {
+function formatDiagnostic(
+  diagnostic: Diagnostic,
+  severityEnum: typeof DiagnosticSeverity,
+) {
   const severities = {
-    [DiagnosticSeverity.Error]: 'error',
-    [DiagnosticSeverity.Warning]: 'warning',
-    [DiagnosticSeverity.Information]: 'info',
-    [DiagnosticSeverity.Hint]: 'hint',
+    [severityEnum.Error]: 'error',
+    [severityEnum.Warning]: 'warning',
+    [severityEnum.Information]: 'info',
+    [severityEnum.Hint]: 'hint',
   } as const;
   return {
     code: String(diagnostic.code ?? ''),

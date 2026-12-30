@@ -22,11 +22,11 @@ import {
 
 import type { SpecWatcherParams } from '@cli/internal/globals';
 import { diffFlags } from '@cli/internal/flags/diff.flags';
-import {
-  ValidationService,
-  ValidationStatus,
-} from '@/domains/services/validation.service';
-import { Diagnostic } from '@asyncapi/parser/cjs';
+// Type-only imports: the validation service (and `@asyncapi/parser`) is loaded
+// on demand when documents are parsed (asyncapi/cli#2269).
+import type { ValidationService } from '@/domains/services/validation.service';
+import { ValidationStatus } from '@models/ValidationStatus';
+import type { Diagnostic } from '@asyncapi/parser/cjs';
 import { ApplicationError } from '@errors/application-error';
 import { CLI_ERROR_CODES } from '@errors/error-codes';
 
@@ -34,7 +34,7 @@ const { readFile } = fs;
 
 export default class Diff extends Command {
   static description = 'Find diff between two asyncapi files';
-  private validationService = new ValidationService();
+  private validationServiceInstance?: ValidationService;
   static flags = diffFlags();
 
   static args = {
@@ -283,12 +283,13 @@ export default class Diff extends Command {
     secondDocument: Specification,
     flags: Record<string, any>,
   ) {
-    const firstResult = await this.validationService.parseDocument(
+    const validationService = await this.getValidationService();
+    const firstResult = await validationService.parseDocument(
       firstDocument,
       {},
       flags,
     );
-    const secondResult = await this.validationService.parseDocument(
+    const secondResult = await validationService.parseDocument(
       secondDocument,
       {},
       flags,
@@ -333,13 +334,13 @@ export default class Diff extends Command {
       this.log(
         `Diagnostics for ${firstDocument.getFilePath() || firstDocument.getFileURL()}:`,
       );
-      this.handleGovernanceMessage(
+      await this.handleGovernanceMessage(
         firstDocument,
         firstDiagnostics,
         firstDocumentStatus as ValidationStatus,
       );
       this.log(
-        this.validationService.formatDiagnosticsOutput(
+        validationService.formatDiagnosticsOutput(
           firstDiagnostics,
           flags['diagnostics-format'],
           flags['fail-severity'],
@@ -348,13 +349,13 @@ export default class Diff extends Command {
       this.log(
         `Diagnostics for ${secondDocument.getFilePath() || secondDocument.getFileURL()}:`,
       );
-      this.handleGovernanceMessage(
+      await this.handleGovernanceMessage(
         secondDocument,
         secondDiagnostics,
         secondDocumentStatus as ValidationStatus,
       );
       this.log(
-        this.validationService.formatDiagnosticsOutput(
+        validationService.formatDiagnosticsOutput(
           secondDiagnostics,
           flags['diagnostics-format'],
           flags['fail-severity'],
@@ -374,7 +375,7 @@ export default class Diff extends Command {
     return { firstDocumentParsed, secondDocumentParsed };
   }
 
-  handleGovernanceMessage(
+  async handleGovernanceMessage(
     document: Specification,
     diagnostics: Diagnostic[],
     status: ValidationStatus,
@@ -383,7 +384,8 @@ export default class Diff extends Command {
     const hasIssues = diagnostics && diagnostics.length > 0;
     const isFailSeverity = status === ValidationStatus.INVALID;
 
-    const governanceMessage = this.validationService.generateGovernanceMessage(
+    const validationService = await this.getValidationService();
+    const governanceMessage = validationService.generateGovernanceMessage(
       sourceString,
       hasIssues,
       isFailSeverity,
@@ -394,6 +396,18 @@ export default class Diff extends Command {
     } else {
       this.log(governanceMessage);
     }
+  }
+
+  /**
+   * Returns the validation service, loading its module on first use so that
+   * merely loading this command (e.g. for `--help`) stays fast.
+   */
+  private async getValidationService(): Promise<ValidationService> {
+    if (!this.validationServiceInstance) {
+      const { ValidationService: Service } = await import('@/domains/services/validation.service');
+      this.validationServiceInstance = new Service();
+    }
+    return this.validationServiceInstance;
   }
 }
 

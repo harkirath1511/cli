@@ -28,6 +28,7 @@ import path from 'path';
 
 import type { Diagnostic } from '@asyncapi/parser/cjs';
 import { Specification } from '@models/SpecificationFile';
+import { ValidationStatus } from '@models/ValidationStatus';
 import { ParseOptions } from '@asyncapi/parser';
 import { ParserOptions } from '@asyncapi/parser/cjs/parser';
 import { calculateScore } from '@/utils/scoreCalculator';
@@ -151,10 +152,9 @@ const createHttpWithAuthResolver = () => ({
 
 const { writeFile } = promises;
 
-export enum ValidationStatus {
-  INVALID = 'invalid',
-  VALID = 'valid',
-}
+// The enum lives in a dependency-free module so commands can use it without
+// loading this (heavy) service; re-exported here for backwards compatibility.
+export { ValidationStatus };
 
 const formatExtensions: Record<DiagnosticsFormat, string> = {
   stylish: '.txt',

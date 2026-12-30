@@ -7,7 +7,10 @@ import {
   Sink,
   StdOutSink,
 } from '@smoya/asyncapi-adoption-metrics';
-import { Parser } from '@asyncapi/parser';
+// Type-only import: the parser itself is loaded on demand (see `getParser()`),
+// because requiring `@asyncapi/parser` costs hundreds of milliseconds and every
+// command extends this class (asyncapi/cli#2269).
+import type { Parser } from '@asyncapi/parser';
 import { Specification } from '@models/SpecificationFile';
 import { join, resolve } from 'path';
 import { existsSync } from 'fs-extra';
@@ -57,10 +60,29 @@ function installSigintHandler(): void {
 
 export default abstract class extends Command {
   static readonly enableJsonFlag = true;
+  /**
+   * Whether anonymous metrics are delivered to a real sink. Declared before
+   * `recorder` so this initializer runs before `recorderFromEnv()` updates it.
+   */
+  private metricsSinkEnabled = false;
   recorder = this.recorderFromEnv('asyncapi_adoption');
-  parser = new Parser();
   metricsMetadata: MetricMetadata = {};
   specFile: Specification | undefined;
+  private parserInstance?: Parser;
+
+  /**
+   * Returns a shared `@asyncapi/parser` instance, loading the package on first use.
+   *
+   * Deferring the load keeps startup fast for commands that never parse a
+   * document (e.g. `asyncapi config`, `asyncapi config context list`).
+   */
+  protected async getParser(): Promise<Parser> {
+    if (!this.parserInstance) {
+      const { Parser: AsyncAPIParser } = await import('@asyncapi/parser');
+      this.parserInstance = new AsyncAPIParser();
+    }
+    return this.parserInstance;
+  }
 
   async init(): Promise<void> {
     process.exitCode = undefined;
@@ -138,9 +160,12 @@ export default abstract class extends Command {
     metadata: MetricMetadata = {},
     rawDocument?: string,
   ) {
-    if (rawDocument !== undefined) {
+    // Document metadata is only useful when metrics are actually sent, so avoid
+    // loading the parser and parsing the document when they would be discarded.
+    if (rawDocument !== undefined && (await this.isMetricsSinkEnabled())) {
       try {
-        const { document } = await this.parser.parse(rawDocument);
+        const parser = await this.getParser();
+        const { document } = await parser.parse(rawDocument);
         if (document !== undefined) {
           // @ts-ignore
           metadata = MetadataFromDocument(document, metadata);
@@ -167,6 +192,20 @@ export default abstract class extends Command {
     };
 
     await this.recordActionMetric(callable);
+  }
+
+  /**
+   * Resolves whether metrics are delivered to a real sink (i.e. not discarded).
+   * Waits for the recorder so the answer reflects the analytics configuration.
+   */
+  private async isMetricsSinkEnabled(): Promise<boolean> {
+    try {
+      await this.recorder;
+    } catch {
+      // Recording will fail (and be reported) anyway; no metadata is needed.
+      return false;
+    }
+    return this.metricsSinkEnabled;
   }
 
   async recordActionMetric(recordFunc: (recorder: Recorder) => Promise<void>) {
@@ -263,6 +302,7 @@ export default abstract class extends Command {
       }
     }
 
+    this.metricsSinkEnabled = !(sink instanceof DiscardSink);
     return new Recorder(prefix, sink);
   }
 }
